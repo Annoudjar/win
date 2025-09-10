@@ -1,0 +1,72 @@
+name: Secure-Windows-VPS
+on:
+  workflow_dispatch:
+jobs:
+  setup-windows-vps:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Enable RDP & Firewall
+        run: |
+          # تفعيل Remote Desktop
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0
+          # السماح من خلال Firewall
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Write-Output "✅ RDP Enabled"
+
+      - name: Create Admin User with Random Password
+        run: |
+          $UserName = "vpsadmin"
+          # توليد باسورد عشوائي 12 حرف
+          $length = 12
+          $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()'
+          $Password = -join ((1..$length) | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
+          # إنشاء الحساب وإعطاء صلاحيات Administrator
+          net user $UserName $Password /add
+          net localgroup Administrators $UserName /add
+          Write-Output "ADMIN_USER=$UserName" >> $env:GITHUB_ENV
+          Write-Output "ADMIN_PASS=$Password" >> $env:GITHUB_ENV
+          Write-Output "✅ Administrator account created: $UserName"
+
+      - name: Install Tailscale
+        run: |
+          Invoke-WebRequest https://pkgs.tailscale.com/stable/tailscale-ipn.exe -OutFile tailscale.exe
+          Start-Process .\tailscale.exe -ArgumentList "up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=vps-${{ github.run_id }}" -Wait
+          $tsIP = (& tailscale ip -4 | Select-Object -First 1)
+          Write-Output "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+          Write-Output "✅ Tailscale IP: $tsIP"
+
+      - name: Install VS Code Server
+        run: |
+          Invoke-WebRequest https://code-server.dev/install.ps1 -OutFile install-vscode.ps1
+          powershell -ExecutionPolicy Bypass -File .\install-vscode.ps1
+          # توليد باسورد VS Code عشوائي
+          $length = 16
+          $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()'
+          $VSCODE_PASS = -join ((1..$length) | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
+          $ConfigPath = "$env:USERPROFILE\.config\code-server\config.yaml"
+          New-Item -ItemType Directory -Path (Split-Path $ConfigPath) -Force
+          @"
+          bind-addr: 0.0.0.0:8080
+          auth: password
+          password: $VSCODE_PASS
+          "@ | Out-File $ConfigPath -Encoding utf8
+          Start-Process code-server
+          Write-Output "VSCODE_PASS=$VSCODE_PASS" >> $env:GITHUB_ENV
+          Write-Output "✅ VS Code Server running on port 8080"
+
+      - name: Show Access Info
+        run: |
+          Write-Output "============================="
+          Write-Output "✅ VPS is ready!"
+          Write-Output "RDP User: $env:ADMIN_USER"
+          Write-Output "RDP Pass: $env:ADMIN_PASS"
+          Write-Output "VS Code URL: http://$env:TAILSCALE_IP:8080"
+          Write-Output "VS Code Pass: $env:VSCODE_PASS"
+          Write-Output "Tailscale IP: $env:TAILSCALE_IP"
+          Write-Output "============================="
+
+      - name: Keep VPS Alive for 6 Hours
+        run: |
+          Write-Output "⏳ VPS will stay alive for 6 hours..."
+          Start-Sleep -Seconds 21600
